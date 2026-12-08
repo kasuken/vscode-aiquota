@@ -2,7 +2,7 @@
   "name": "vscode-aiquota",
   "displayName": "AI Quota",
   "description": "Track Claude, ChatGPT / Codex, GitHub Copilot, Antigravity, OpenCode Go, and Freebuff quota and reset times in one VS Code dashboard.",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "publisher": "emanuelebartolesi",
   "license": "MIT",
   "repository": {
@@ -150,6 +150,12 @@
           "default": true,
           "scope": "application",
           "description": "Show the most constrained subscription in the status bar."
+        },
+        "aiquota.refreshClaudeLogin": {
+          "type": "boolean",
+          "default": true,
+          "scope": "machine",
+          "description": "Renew an expired Claude Code login automatically and save the renewed token to its credential file, so Claude stays tracked when you mostly use the Claude desktop app. Turn off to keep credentials strictly read-only."
         },
         "aiquota.credentialPaths": {
           "type": "object",

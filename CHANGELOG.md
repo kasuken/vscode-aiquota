@@ -2,6 +2,20 @@
 
 Notable changes to AI Quota are documented here. Dates use the release date.
 
+## [0.1.5] - 2026-12-08
+
+### Fixed
+
+- Claude no longer shows "Login expired" when you mostly use the Claude desktop
+  app instead of Claude Code. An expired Claude Code login is renewed with its
+  refresh token and the renewed token is saved back so Claude Code keeps working.
+  A rejected Claude token is also renewed once before giving up.
+
+### Added
+
+- `aiquota.refreshClaudeLogin` (default `true`) to turn Claude login renewal off
+  and keep credentials strictly read-only.
+
 ## [0.1.4] - 2026-11-02
 
 ### Changed
@@ -35,5 +49,6 @@ First public release of AI Quota for VS Code.
   provider. Existing credentials are read-only; tokens are not cached or
   logged, and the extension collects no analytics or telemetry.
 
+[0.1.5]: https://github.com/kasuken/vscode-aiquota/compare/v0.1.4...v0.1.5
 [0.1.4]: https://github.com/kasuken/vscode-aiquota/compare/v0.1.3...v0.1.4
 [0.1.3]: https://github.com/kasuken/vscode-aiquota/releases/tag/v0.1.3

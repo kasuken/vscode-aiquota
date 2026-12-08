@@ -1,9 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, writeFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, writeFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { credentialFiles, loadCredential, parseCredential } from "../src/credentials";
+import { credentialFiles, loadCredential, parseCredential, refreshClaudeCredential } from "../src/credentials";
 import { capacityStatus, display, mergeFailure, Snapshot, summarizeCapacity } from "../src/model";
 import { createRequest, fetchProvider, normalize, ProviderError } from "../src/providers";
 
@@ -90,6 +90,51 @@ test("no credentials and expired logins never make a network request", async () 
   assert.equal(hidden.state, "hidden");
   const expired = await fetchProvider("claude", options, noRequest, async () => ({ ...credential, expiresAt: 1 }));
   assert.equal(expired.state, "auth");
+});
+test("expired Claude logins are renewed, saved for Claude Code, and used for the quota request", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "aiquota-test-"));
+  const file = join(dir, ".credentials.json");
+  const saved = { other: true, claudeAiOauth: { accessToken: "old", refreshToken: "refresh-1", expiresAt: 1, scopes: ["user:inference"], subscriptionType: "pro" } };
+  let sent: Record<string, unknown> | undefined;
+  const fetcher = (async (url: string, init: RequestInit) => {
+    assert.equal(url, "https://platform.claude.com/v1/oauth/token");
+    sent = JSON.parse(String(init.body)) as Record<string, unknown>;
+    return new Response(JSON.stringify({ access_token: "new", refresh_token: "refresh-2", expires_in: 3600 }), { status: 200 });
+  }) as typeof fetch;
+  try {
+    await writeFile(file, JSON.stringify(saved));
+    let used: string | undefined;
+    const result = await fetchProvider("claude", { ...options, paths: { claude: file }, refreshClaude: true, fetcher },
+      async (_url, token) => { used = token; return { five_hour: { utilization: 10, resets_at: reset } }; });
+    assert.equal(result.state, "ok");
+    assert.equal(used, "new");
+    assert.deepEqual({ grant: sent?.grant_type, token: sent?.refresh_token, scope: sent?.scope }, { grant: "refresh_token", token: "refresh-1", scope: "user:inference" });
+    const written = JSON.parse(await readFile(file, "utf8")) as typeof saved;
+    assert.equal(written.other, true);
+    assert.equal(written.claudeAiOauth.refreshToken, "refresh-2");
+    assert.ok(written.claudeAiOauth.expiresAt > Date.now());
+
+    await writeFile(file, JSON.stringify(saved));
+    const off = await fetchProvider("claude", { ...options, paths: { claude: file }, fetcher: noRequest as typeof fetch }, noRequest);
+    assert.equal(off.state, "auth");
+    assert.equal(await readFile(file, "utf8"), JSON.stringify(saved));
+  } finally { await rm(dir, { recursive: true }); }
+});
+test("a revoked Claude refresh token stays signed out and a concurrent Claude Code refresh wins", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "aiquota-test-"));
+  const file = join(dir, ".credentials.json");
+  const saved = { claudeAiOauth: { accessToken: "old", refreshToken: "refresh-1", expiresAt: 1, subscriptionType: "pro" } };
+  try {
+    await writeFile(file, JSON.stringify(saved));
+    assert.equal(await refreshClaudeCredential(file, (async () => new Response("{}", { status: 400 })) as typeof fetch), undefined);
+    assert.equal(await readFile(file, "utf8"), JSON.stringify(saved));
+    const fetcher = (async () => {
+      await writeFile(file, JSON.stringify({ claudeAiOauth: { ...saved.claudeAiOauth, accessToken: "cli", refreshToken: "cli-refresh", expiresAt: 9e15 } }));
+      return new Response(JSON.stringify({ access_token: "mine", refresh_token: "mine-refresh", expires_in: 3600 }), { status: 200 });
+    }) as typeof fetch;
+    assert.equal((await refreshClaudeCredential(file, fetcher))?.token, "cli");
+    assert.equal((JSON.parse(await readFile(file, "utf8")) as typeof saved).claudeAiOauth.refreshToken, "cli-refresh");
+  } finally { await rm(dir, { recursive: true }); }
 });
 test("missing quota fields surface an error rather than showing full allowance", async () => {
   const result = await fetchProvider("codex", options, async () => ({}), async () => credential);

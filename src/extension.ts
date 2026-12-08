@@ -11,6 +11,7 @@ interface Configuration {
   timeout: number;
   showStatusBar: boolean;
   paths: CredentialOptions["paths"];
+  refreshClaude: boolean;
 }
 export interface ExtensionApi {
   refresh(): Promise<void>;
@@ -58,7 +59,8 @@ export async function activate(context: vscode.ExtensionContext): Promise<Extens
       providers: providerSelection(settings.get<unknown[]>("providers", [])),
       interval: Math.max(30, Math.min(86400, settings.get<number>("refreshIntervalSeconds", 300))),
       timeout: Math.max(1, Math.min(60, settings.get<number>("requestTimeoutSeconds", 8))),
-      showStatusBar: settings.get<boolean>("showStatusBar", true), paths: localPaths
+      showStatusBar: settings.get<boolean>("showStatusBar", true), paths: localPaths,
+      refreshClaude: settings.get<boolean>("refreshClaudeLogin", true)
     };
   };
   const current = () => {
@@ -86,6 +88,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<Extens
     const version = generation;
     const options: CredentialOptions = {
       paths: settings.paths,
+      refreshClaude: settings.refreshClaude,
       githubToken: async () => {
         const session = await vscode.authentication.getSession("github", ["read:user"], { silent: true });
         return session?.accessToken;

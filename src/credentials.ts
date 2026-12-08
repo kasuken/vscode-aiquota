@@ -1,14 +1,66 @@
-import { readFile } from "node:fs/promises";
+import { readFile, rename, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { at, CredentialProviderId, number, ProviderId, record, text } from "./model";
 
-export interface Credential { token: string; plan?: string; accountId?: string; expiresAt?: number }
+export interface Credential {
+  token: string; plan?: string; accountId?: string; expiresAt?: number;
+  refresh?: () => Promise<Credential | undefined>;
+}
 export interface CredentialOptions {
   paths: Partial<Record<ProviderId, string>>;
   githubToken: () => Promise<string | undefined>;
+  refreshClaude?: boolean;
+  fetcher?: typeof fetch;
+}
+// Same public OAuth client as Claude Code. Refresh tokens rotate, so the new pair must be saved for Claude Code to keep working.
+const claudeTokenUrl = "https://platform.claude.com/v1/oauth/token";
+const claudeClientId = "9d1c250a-e61b-44d9-88ed-5944d1962f5e";
+const claudeRefreshes = new Map<string, Promise<Credential | undefined>>();
+export function refreshClaudeCredential(file: string, fetcher: typeof fetch = fetch, now = Date.now): Promise<Credential | undefined> {
+  const pending = claudeRefreshes.get(file);
+  if (pending) { return pending; }
+  const flight = (async () => {
+    const data = record(await readJson(file));
+    const oauth = record(data.claudeAiOauth);
+    const refreshToken = oauth.refreshToken;
+    if (!validToken(refreshToken)) { return undefined; }
+    const scopes = Array.isArray(oauth.scopes) ? oauth.scopes.filter(scope => typeof scope === "string") : [];
+    const response = await fetcher(claudeTokenUrl, {
+      method: "POST", redirect: "error", signal: AbortSignal.timeout(15000),
+      headers: { "Content-Type": "application/json", Accept: "application/json", "User-Agent": "AI-Quota-VSCode" },
+      body: JSON.stringify({
+        grant_type: "refresh_token", refresh_token: refreshToken, client_id: claudeClientId,
+        ...(scopes.length ? { scope: scopes.join(" ") } : {})
+      })
+    });
+    if (response.status === 400 || response.status === 401) { return undefined; }
+    if (!response.ok) { throw new Error(`Claude token refresh failed with HTTP ${response.status}.`); }
+    const body = record(await response.json() as unknown);
+    const expiresIn = number(body.expires_in);
+    if (!validToken(body.access_token) || expiresIn === undefined) { throw new Error("Claude token refresh returned an invalid response."); }
+    const latest = record(await readJson(file));
+    // Claude Code refreshed in the meantime; its token wins.
+    if (record(latest.claudeAiOauth).refreshToken !== refreshToken) { return parseCredential("claude", latest); }
+    const refreshExpiresIn = number(body.refresh_token_expires_in);
+    const next = {
+      ...latest, claudeAiOauth: {
+        ...record(latest.claudeAiOauth), accessToken: body.access_token,
+        refreshToken: validToken(body.refresh_token) ? body.refresh_token : refreshToken,
+        expiresAt: now() + expiresIn * 1000,
+        ...(refreshExpiresIn === undefined ? {} : { refreshTokenExpiresAt: now() + refreshExpiresIn * 1000 }),
+        ...(typeof body.scope === "string" && body.scope ? { scopes: body.scope.split(" ") } : {})
+      }
+    };
+    const temp = `${file}.aiquota.tmp`;
+    await writeFile(temp, JSON.stringify(next), { encoding: "utf8", mode: 0o600 });
+    await rename(temp, file);
+    return parseCredential("claude", next);
+  })().finally(() => claudeRefreshes.delete(file));
+  claudeRefreshes.set(file, flight);
+  return flight;
 }
 function validToken(value: unknown): value is string {
   return typeof value === "string" && /^[A-Za-z0-9_.~+/=:-]+$/.test(value);
@@ -83,7 +135,12 @@ export async function loadCredential(id: CredentialProviderId, options: Credenti
   if (custom && !isAbsolute(custom)) { throw new Error("Credential paths must be absolute."); }
   for (const file of custom ? [custom] : credentialFiles(id)) {
     const data = await readJson(file);
-    if (data !== undefined) { return parseCredential(id, data); }
+    if (data === undefined) { continue; }
+    const credential = parseCredential(id, data);
+    if (credential && id === "claude" && options.refreshClaude) {
+      credential.refresh = () => refreshClaudeCredential(file, options.fetcher);
+    }
+    return credential;
   }
   if (id === "claude" && process.platform === "darwin" && !custom) {
     try {

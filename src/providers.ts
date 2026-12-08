@@ -90,23 +90,41 @@ export async function fetchProvider(
 ): Promise<Snapshot> {
   let plan: string | undefined;
   try {
-    const credential = await load(id, options);
+    let credential = await load(id, options);
     if (!credential) {
       return { id, state: "hidden", windows: [], checkedAt: now,
         message: "No subscription credentials found. Sign in with the provider's CLI, then refresh." };
     }
     plan = credential.plan;
-    if (credential.expiresAt !== undefined && credential.expiresAt <= now) {
-      throw new ProviderError("Login expired. Open this provider's CLI to renew it, then refresh.", "auth");
+    let refresh = credential.refresh;
+    const renew = async (): Promise<Credential> => {
+      const next = await refresh?.().catch(() => { throw new ProviderError("Could not renew the login. Showing last known values."); });
+      refresh = undefined;
+      if (!next) { throw new ProviderError("Login expired. Open this provider's CLI to renew it, then refresh.", "auth"); }
+      return next;
+    };
+    if (credential.expiresAt !== undefined && credential.expiresAt <= now + 60_000) {
+      if (refresh) { credential = await renew(); }
+      else if (credential.expiresAt <= now) {
+        throw new ProviderError("Login expired. Open this provider's CLI to renew it, then refresh.", "auth");
+      }
     }
+    const query = async (credential: Credential): Promise<unknown> => {
+      switch (id) {
+        case "claude": return request("https://api.anthropic.com/api/oauth/usage", credential.token, { "anthropic-beta": "oauth-2025-04-20" });
+        case "codex": return request("https://chatgpt.com/backend-api/wham/usage", credential.token,
+          credential.accountId ? { "ChatGPT-Account-Id": credential.accountId } : {});
+        case "copilot": return request("https://api.github.com/copilot_internal/user", credential.token);
+        case "opencode": return request("https://opencode.ai/zen/go/v1/usage", credential.token);
+        case "freebuff": return request("https://www.codebuff.com/api/v1/freebuff/session", credential.token);
+      }
+    };
     let data: unknown;
-    switch (id) {
-      case "claude": data = await request("https://api.anthropic.com/api/oauth/usage", credential.token, { "anthropic-beta": "oauth-2025-04-20" }); break;
-      case "codex": data = await request("https://chatgpt.com/backend-api/wham/usage", credential.token,
-        credential.accountId ? { "ChatGPT-Account-Id": credential.accountId } : {}); break;
-      case "copilot": data = await request("https://api.github.com/copilot_internal/user", credential.token); break;
-      case "opencode": data = await request("https://opencode.ai/zen/go/v1/usage", credential.token); break;
-      case "freebuff": data = await request("https://www.codebuff.com/api/v1/freebuff/session", credential.token); break;
+    try { data = await query(credential); }
+    catch (error) {
+      if (!(error instanceof ProviderError && error.state === "auth" && refresh)) { throw error; }
+      credential = await renew();
+      data = await query(credential);
     }
     const result = normalize(id, data, credential);
     if (!result.windows.length && id !== "copilot") { throw new ProviderError("The provider returned no recognized quota windows."); }

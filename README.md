@@ -187,7 +187,12 @@ Tokens are never cached, logged, or passed to the dashboard.
 - Values older than twelve refresh intervals are also marked approximate.
 - Selected providers' normalized quota values are cached in VS Code's local
   extension storage. Tokens are never cached, logged, or passed to webviews.
-- CLI credentials are read-only: no token refresh, rotation, or writes.
+- CLI credentials are read-only, with one exception: when a Claude Code login
+  expires, AI Quota renews it with Claude Code's own refresh token and saves the
+  renewed token back to `.credentials.json` (Claude rotates refresh tokens, so
+  Claude Code needs the new one). This keeps Claude tracked when you mostly use
+  the Claude desktop app. Set `aiquota.refreshClaudeLogin` to `false` to keep
+  every credential strictly read-only. The macOS Keychain is never written.
 - External requests use HTTPS and a fixed provider-host allowlist, including
   Antigravity CLI's Cloud Code quota service. Legacy IDE status calls remain on
   loopback. All requests reject redirects.
@@ -215,7 +220,8 @@ Search VS Code settings for `AI Quota`, or start with these **user settings**:
 {
   "aiquota.providers": ["claude", "codex", "copilot"],
   "aiquota.refreshIntervalSeconds": 300,
-  "aiquota.showStatusBar": true
+  "aiquota.showStatusBar": true,
+  "aiquota.refreshClaudeLogin": true
 }
 ```
 
@@ -232,7 +238,9 @@ it does not change subscription limits, route prompts, or switch providers.
 **Why is a provider asking me to sign in again?**
 
 The saved session may have expired. Sign in through that provider's CLI and
-refresh AI Quota. For Antigravity, run `agy` and `/usage`. Use
+refresh AI Quota. Expired Claude Code logins renew automatically unless
+`aiquota.refreshClaudeLogin` is off; if Claude still asks, its refresh token
+was revoked, so run `claude` once. For Antigravity, run `agy` and `/usage`. Use
 **AI Quota: Show Logs** for details.
 
 **What does `~` mean?**
